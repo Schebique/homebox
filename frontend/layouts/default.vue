@@ -244,6 +244,7 @@
   import MdiHome from "~icons/mdi/home";
   import MdiFileTree from "~icons/mdi/file-tree";
   import MdiTagMultiple from "~icons/mdi/tag-multiple";
+  import MdiDisc from "~icons/mdi/disc";
   import MdiMagnify from "~icons/mdi/magnify";
   import MdiQrcodeScan from "~icons/mdi/qrcode-scan";
   import MdiAccount from "~icons/mdi/account";
@@ -421,6 +422,13 @@
       active: computed(() => route.path === "/tags"),
       name: computed(() => t("global.tags")),
       to: "/tags",
+    },
+    {
+      icon: MdiDisc,
+      id: 20,
+      active: computed(() => route.path === "/media"),
+      name: computed(() => "Média"),
+      to: "/media",
     },
     {
       icon: MdiMagnify,

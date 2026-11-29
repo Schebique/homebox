@@ -1,0 +1,329 @@
+<script setup lang="ts">
+  // Sekce „Média" — izolovaný pohled na katalog CD/DVD/disků.
+  // Data pocházejí ze služby diskatalog-sync, kterou brána vystavuje na /media-api/*.
+  import { computed, onMounted, ref } from "vue";
+
+  definePageMeta({ middleware: ["auth"] });
+
+  const API = "/media-api";
+
+  type Volume = {
+    id: number;
+    label: string | null;
+    kind: string;
+    fs: string | null;
+    note: string | null;
+    host: string | null;
+    file_count: number;
+    dir_count: number;
+    total_bytes: number;
+    added_at: string;
+    last_seen: string;
+    seen_count: number;
+    tags?: string[];
+  };
+
+  type FileRow = {
+    id: number;
+    path: string;
+    size: number;
+    is_dir: number;
+    note?: string | null;
+    tags?: string[];
+    volume_id?: number;
+    label?: string | null;
+    volume_note?: string | null;
+  };
+
+  const volumes = ref<Volume[]>([]);
+  const selected = ref<Volume | null>(null);
+  const detail = ref<any | null>(null);
+  const files = ref<FileRow[]>([]);
+  const query = ref("");
+  const ext = ref("");
+  const results = ref<FileRow[]>([]);
+  const loading = ref(false);
+  const error = ref("");
+  const info = ref("");
+
+  const editLabel = ref("");
+  const editNote = ref("");
+
+  const fileEdit = ref<{ id: number; note: string; tags: string } | null>(null);
+
+  const totalFiles = computed(() => volumes.value.reduce((a, v) => a + v.file_count, 0));
+  const totalBytes = computed(() => volumes.value.reduce((a, v) => a + v.total_bytes, 0));
+
+  function human(n: number): string {
+    const units = ["B", "kB", "MB", "GB", "TB"];
+    let value = n;
+    let i = 0;
+    while (value >= 1000 && i < units.length - 1) {
+      value /= 1000;
+      i++;
+    }
+    return `${i === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[i]}`;
+  }
+
+  async function call(path: string, init?: RequestInit) {
+    const res = await fetch(API + path, {
+      headers: { "Content-Type": "application/json" },
+      ...init,
+    });
+    if (!res.ok) {
+      throw new Error(`${res.status} ${res.statusText}`);
+    }
+    return res.json();
+  }
+
+  async function loadVolumes() {
+    loading.value = true;
+    error.value = "";
+    try {
+      const data = await call("/volumes");
+      volumes.value = data.volumes;
+    } catch (e: any) {
+      error.value = `Nepodařilo se načíst média: ${e.message}`;
+    } finally {
+      loading.value = false;
+    }
+  }
+
+  async function openVolume(v: Volume) {
+    selected.value = v;
+    detail.value = null;
+    files.value = [];
+    editLabel.value = v.label ?? "";
+    editNote.value = v.note ?? "";
+    try {
+      const data = await call(`/volumes/${v.id}`);
+      detail.value = data;
+      const found = await call(`/search?vol=${v.id}&limit=200`);
+      files.value = found.files;
+    } catch (e: any) {
+      error.value = `Detail se nepodařil: ${e.message}`;
+    }
+  }
+
+  async function saveVolume() {
+    if (!selected.value) return;
+    try {
+      const updated = await call(`/volumes/${selected.value.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ label: editLabel.value, note: editNote.value }),
+      });
+      info.value = `Médium #${updated.id} uloženo`;
+      await loadVolumes();
+      selected.value = volumes.value.find(v => v.id === updated.id) ?? selected.value;
+    } catch (e: any) {
+      error.value = `Uložení selhalo: ${e.message}`;
+    }
+  }
+
+  async function search() {
+    loading.value = true;
+    error.value = "";
+    try {
+      const params = new URLSearchParams();
+      if (query.value) params.set("q", query.value);
+      if (ext.value) params.set("ext", ext.value.replace(/^\./, ""));
+      params.set("limit", "200");
+      const data = await call(`/search?${params.toString()}`);
+      results.value = data.files;
+    } catch (e: any) {
+      error.value = `Hledání selhalo: ${e.message}`;
+    } finally {
+      loading.value = false;
+    }
+  }
+
+  function startFileEdit(f: FileRow) {
+    fileEdit.value = { id: f.id, note: f.note ?? "", tags: (f.tags ?? []).join(", ") };
+  }
+
+  async function saveFile() {
+    if (!fileEdit.value) return;
+    const payload = {
+      note: fileEdit.value.note,
+      tags: fileEdit.value.tags.split(",").map(t => t.trim()).filter(Boolean),
+    };
+    try {
+      const updated = await call(`/files/${fileEdit.value.id}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+      for (const list of [files.value, results.value]) {
+        const row = list.find(r => r.id === updated.id);
+        if (row) {
+          row.note = updated.note;
+          row.tags = updated.tags;
+        }
+      }
+      info.value = `Soubor #${updated.id} upraven`;
+      fileEdit.value = null;
+    } catch (e: any) {
+      error.value = `Uložení souboru selhalo: ${e.message}`;
+    }
+  }
+
+  async function deleteVolume(v: Volume) {
+    if (!confirm(`Vyhodit „${v.label}" z katalogu? Soubory na médiu zůstanou nedotčené.`)) return;
+    try {
+      await call(`/volumes/${v.id}`, { method: "DELETE" });
+      if (selected.value?.id === v.id) {
+        selected.value = null;
+        detail.value = null;
+      }
+      info.value = `Médium #${v.id} odebráno z katalogu`;
+      await loadVolumes();
+    } catch (e: any) {
+      error.value = `Smazání selhalo: ${e.message}`;
+    }
+  }
+
+  onMounted(loadVolumes);
+</script>
+
+<template>
+  <div class="mx-auto w-full max-w-6xl px-3 py-4">
+    <div class="mb-3 flex flex-wrap items-end justify-between gap-2">
+      <div>
+        <h1 class="text-xl font-semibold">Média</h1>
+        <p class="text-sm opacity-70">
+          Katalog CD, DVD a disků — {{ volumes.length }} médií, {{ totalFiles }} souborů, {{ human(totalBytes) }}
+        </p>
+      </div>
+      <form class="flex flex-wrap items-center gap-2" @submit.prevent="search">
+        <input
+          v-model="query"
+          class="input input-bordered w-56 rounded border px-2 py-1"
+          placeholder="hledat v obsahu (bez diakritiky)"
+        />
+        <input v-model="ext" class="w-24 rounded border px-2 py-1" placeholder="pdf, jpg…" />
+        <button class="rounded border px-3 py-1" type="submit">Hledat</button>
+        <button class="rounded border px-3 py-1" type="button" @click="search(); query = ''; ext = ''">
+          Vyčistit
+        </button>
+      </form>
+    </div>
+
+    <p v-if="error" class="mb-2 rounded border border-red-400 bg-red-50 p-2 text-sm text-red-700">{{ error }}</p>
+    <p v-if="info" class="mb-2 rounded border border-green-400 bg-green-50 p-2 text-sm text-green-700">{{ info }}</p>
+
+    <div class="grid gap-4 md:grid-cols-2">
+      <!-- seznam médií -->
+      <section>
+        <h2 class="mb-2 text-sm font-semibold uppercase opacity-70">Média</h2>
+        <ul v-if="volumes.length" class="divide-y rounded border">
+          <li
+            v-for="v in volumes"
+            :key="v.id"
+            class="cursor-pointer p-2 hover:bg-black/5"
+            :class="selected?.id === v.id ? 'bg-black/10' : ''"
+            @click="openVolume(v)"
+          >
+            <div class="flex items-baseline justify-between gap-2">
+              <span class="font-medium">#{{ v.id }} {{ v.label || "(bez názvu)" }}</span>
+              <span class="text-xs opacity-60">{{ v.kind }} · {{ v.file_count }} souborů · {{ human(v.total_bytes) }}</span>
+            </div>
+            <div class="text-xs opacity-70">{{ v.note || "—" }}<span v-if="v.host"> · z {{ v.host }}</span></div>
+          </li>
+        </ul>
+        <p v-else-if="!loading" class="rounded border p-3 text-sm opacity-70">
+          Zatím žádná média. Vlož datové CD do stroje s mechanikou — katalogizuje se samo.
+        </p>
+      </section>
+
+      <!-- detail / výsledky hledání -->
+      <section>
+        <template v-if="results.length">
+          <h2 class="mb-2 text-sm font-semibold uppercase opacity-70">Nalezené soubory ({{ results.length }})</h2>
+          <ul class="divide-y rounded border">
+            <li v-for="f in results" :key="f.id" class="p-2 text-sm">
+              <div class="flex justify-between gap-2">
+                <span class="break-all">{{ f.path }}</span>
+                <span class="whitespace-nowrap text-xs opacity-60">{{ human(f.size) }}</span>
+              </div>
+              <div class="text-xs opacity-70">na #{{ f.volume_id }} {{ f.label }} — {{ f.volume_note || "bez poznámky" }}</div>
+              <div v-if="f.note" class="text-xs italic opacity-70">„{{ f.note }}“</div>
+              <div v-if="f.tags?.length" class="mt-1 flex flex-wrap gap-1">
+                <span v-for="t in f.tags" :key="t" class="rounded bg-black/10 px-1 text-xs">{{ t }}</span>
+              </div>
+              <button class="mt-1 text-xs underline" @click="startFileEdit(f)">upravit poznámku/tagy</button>
+            </li>
+          </ul>
+        </template>
+
+        <template v-else-if="selected">
+          <h2 class="mb-2 text-sm font-semibold uppercase opacity-70">Médium #{{ selected.id }}</h2>
+          <div class="rounded border p-3">
+            <label class="mb-1 block text-xs opacity-70">Název</label>
+            <input v-model="editLabel" class="mb-2 w-full rounded border px-2 py-1" />
+            <label class="mb-1 block text-xs opacity-70">Kde to je (krabice, obal…)</label>
+            <input v-model="editNote" class="mb-2 w-full rounded border px-2 py-1" />
+            <div class="flex gap-2">
+              <button class="rounded border px-3 py-1" @click="saveVolume">Uložit metadata</button>
+              <button class="rounded border px-3 py-1 text-red-700" @click="deleteVolume(selected)">
+                Odebrat z katalogu
+              </button>
+            </div>
+            <dl class="mt-3 grid grid-cols-2 gap-1 text-xs opacity-70">
+              <dt>Typ</dt><dd>{{ selected.kind }} {{ selected.fs }}</dd>
+              <dt>Souborů / složek</dt><dd>{{ selected.file_count }} / {{ selected.dir_count }}</dd>
+              <dt>Velikost</dt><dd>{{ human(selected.total_bytes) }}</dd>
+              <dt>Přidáno</dt><dd>{{ selected.added_at }}</dd>
+              <dt>Naposledy vloženo</dt><dd>{{ selected.last_seen }} ({{ selected.seen_count }}×)</dd>
+              <dt>Stroj</dt><dd>{{ selected.host || "—" }}</dd>
+            </dl>
+          </div>
+
+          <div v-if="detail?.top?.length" class="mt-3 rounded border p-3 text-sm">
+            <h3 class="mb-1 text-xs font-semibold uppercase opacity-70">Největší složky</h3>
+            <ul>
+              <li v-for="t in detail.top" :key="t.polozka" class="flex justify-between">
+                <span class="break-all">{{ t.polozka }}</span>
+                <span class="text-xs opacity-60">{{ human(t.bajtu || 0) }}</span>
+              </li>
+            </ul>
+          </div>
+
+          <div class="mt-3">
+            <h3 class="mb-1 text-xs font-semibold uppercase opacity-70">Obsah ({{ files.length }})</h3>
+            <ul class="divide-y rounded border">
+              <li v-for="f in files" :key="f.id" class="p-1 text-xs">
+                <div class="flex justify-between gap-2">
+                  <span class="break-all">{{ f.path }}</span>
+                  <span class="whitespace-nowrap opacity-60">{{ f.is_dir ? "—" : human(f.size) }}</span>
+                </div>
+                <div v-if="f.note" class="italic opacity-70">„{{ f.note }}“</div>
+                <div v-if="f.tags?.length" class="flex flex-wrap gap-1">
+                  <span v-for="t in f.tags" :key="t" class="rounded bg-black/10 px-1">{{ t }}</span>
+                </div>
+                <button class="underline opacity-70" @click="startFileEdit(f)">upravit</button>
+              </li>
+            </ul>
+          </div>
+        </template>
+
+        <p v-else class="rounded border p-3 text-sm opacity-70">
+          Vyber médium vlevo, nebo hledej v obsahu nahoře. Hledání nerozlišuje diakritiku.
+        </p>
+      </section>
+    </div>
+
+    <!-- editace souboru -->
+    <div v-if="fileEdit" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" @click.self="fileEdit = null">
+      <div class="w-full max-w-lg rounded bg-white p-4 text-black shadow-lg">
+        <h3 class="mb-2 font-semibold">Soubor #{{ fileEdit.id }}</h3>
+        <label class="mb-1 block text-xs opacity-70">Poznámka</label>
+        <textarea v-model="fileEdit.note" class="mb-2 w-full rounded border px-2 py-1" rows="3"></textarea>
+        <label class="mb-1 block text-xs opacity-70">Tagy (čárkou)</label>
+        <input v-model="fileEdit.tags" class="mb-3 w-full rounded border px-2 py-1" placeholder="faktura, důležité" />
+        <div class="flex justify-end gap-2">
+          <button class="rounded border px-3 py-1" @click="fileEdit = null">Zrušit</button>
+          <button class="rounded border px-3 py-1 font-medium" @click="saveFile">Uložit</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
