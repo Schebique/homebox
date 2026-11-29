@@ -30,6 +30,7 @@
     is_dir: number;
     note?: string | null;
     tags?: string[];
+    meta?: Record<string, any> | null;
     volume_id?: number;
     label?: string | null;
     volume_note?: string | null;
@@ -50,6 +51,39 @@
   const editNote = ref("");
 
   const fileEdit = ref<{ id: number; note: string; tags: string } | null>(null);
+
+  const health = ref<{ ok: boolean; volumes: number; files: number; db?: string } | null>(null);
+  const copied = ref(false);
+  const installCmd = "curl -fsSL https://diskatalog.schebique.eu/install.sh | sudo bash";
+
+  async function copyCmd() {
+    try {
+      await navigator.clipboard.writeText(installCmd);
+      copied.value = true;
+      setTimeout(() => (copied.value = false), 2500);
+    } catch {
+      info.value = "Kopírování nedostupné — příkaz si opiš.";
+    }
+  }
+
+  function metaSummary(m?: Record<string, any> | null): string {
+    if (!m) return "";
+    const parts: string[] = [];
+    if (m.title) parts.push(String(m.title));
+    if (m.artist) parts.push(String(m.artist));
+    if (m.album) parts.push(String(m.album));
+    if (m.taken) parts.push(String(m.taken).replace(/^"|"$/g, "").slice(0, 19));
+    if (m.width && m.height) parts.push(`${m.width}×${m.height}`);
+    if (m.pages) parts.push(`${m.pages} str.`);
+    if (m.duration_s) {
+      const total = Math.round(Number(m.duration_s));
+      parts.push(`${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`);
+    }
+    if (m.camera_model) parts.push(String(m.camera_model));
+    if (m.rows) parts.push(`${m.rows} řádků`);
+    if (!parts.length && m.mime) parts.push(String(m.mime));
+    return parts.join(" · ");
+  }
 
   const totalFiles = computed(() => volumes.value.reduce((a, v) => a + v.file_count, 0));
   const totalBytes = computed(() => volumes.value.reduce((a, v) => a + v.total_bytes, 0));
@@ -82,6 +116,11 @@
     try {
       const data = await call("/volumes");
       volumes.value = data.volumes;
+      try {
+        health.value = await call("/health");
+      } catch {
+        health.value = null;
+      }
     } catch (e: any) {
       error.value = `Nepodařilo se načíst média: ${e.message}`;
     } finally {
@@ -207,6 +246,30 @@
       </form>
     </div>
 
+    <div class="mb-3 rounded border p-3 text-sm">
+      <div class="mb-1 flex flex-wrap items-center justify-between gap-2">
+        <strong>Hlídač katalogizace</strong>
+        <span v-if="health" class="text-xs" :class="health.ok ? 'text-green-700' : 'text-red-700'">
+          služba {{ health.ok ? "běží" : "neodpovídá" }} · {{ health.volumes }} médií, {{ health.files }} souborů
+        </span>
+        <span v-else class="text-xs text-red-700">služba neodpovídá</span>
+      </div>
+      <p class="mb-2 text-xs opacity-70">
+        Katalogizuje jen ten stroj, na kterém běží hlídač. Kde není, vložené CD se sem nedostane —
+        nainstaluj ho na počítač s mechanikou (Linux, jednou, jde to opakovaně):
+      </p>
+      <div class="flex flex-wrap items-center gap-2">
+        <code class="rounded bg-black/10 px-2 py-1 text-xs">{{ installCmd }}</code>
+        <button class="rounded border px-2 py-1 text-xs" @click="copyCmd">{{ copied ? "zkopírováno" : "kopírovat" }}</button>
+        <a class="text-xs underline" href="https://diskatalog.schebique.eu/install.sh" target="_blank" rel="noopener">
+          stáhnout instalátor
+        </a>
+      </div>
+      <p class="mt-1 text-xs opacity-60">
+        Bez exiftoolu se ukládají jen názvy souborů; instalátor ho doplní sám.
+      </p>
+    </div>
+
     <p v-if="error" class="mb-2 rounded border border-red-400 bg-red-50 p-2 text-sm text-red-700">{{ error }}</p>
     <p v-if="info" class="mb-2 rounded border border-green-400 bg-green-50 p-2 text-sm text-green-700">{{ info }}</p>
 
@@ -245,6 +308,7 @@
                 <span class="whitespace-nowrap text-xs opacity-60">{{ human(f.size) }}</span>
               </div>
               <div class="text-xs opacity-70">na #{{ f.volume_id }} {{ f.label }} — {{ f.volume_note || "bez poznámky" }}</div>
+              <div v-if="metaSummary(f.meta)" class="text-xs opacity-70">{{ metaSummary(f.meta) }}</div>
               <div v-if="f.note" class="text-xs italic opacity-70">„{{ f.note }}“</div>
               <div v-if="f.tags?.length" class="mt-1 flex flex-wrap gap-1">
                 <span v-for="t in f.tags" :key="t" class="rounded bg-black/10 px-1 text-xs">{{ t }}</span>
@@ -274,6 +338,14 @@
               <dt>Přidáno</dt><dd>{{ selected.added_at }}</dd>
               <dt>Naposledy vloženo</dt><dd>{{ selected.last_seen }} ({{ selected.seen_count }}×)</dd>
               <dt>Stroj</dt><dd>{{ selected.host || "—" }}</dd>
+              <template v-if="(selected as any).meta">
+                <dt>Údaje média</dt>
+                <dd class="break-all">
+                  <span v-for="(val, key) in ((selected as any).meta as Record<string, any>)" :key="key" class="mr-2">
+                    {{ key }}={{ val }}
+                  </span>
+                </dd>
+              </template>
             </dl>
           </div>
 
@@ -295,6 +367,7 @@
                   <span class="break-all">{{ f.path }}</span>
                   <span class="whitespace-nowrap opacity-60">{{ f.is_dir ? "—" : human(f.size) }}</span>
                 </div>
+                <div v-if="metaSummary(f.meta)" class="opacity-70">{{ metaSummary(f.meta) }}</div>
                 <div v-if="f.note" class="italic opacity-70">„{{ f.note }}“</div>
                 <div v-if="f.tags?.length" class="flex flex-wrap gap-1">
                   <span v-for="t in f.tags" :key="t" class="rounded bg-black/10 px-1">{{ t }}</span>
