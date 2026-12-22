@@ -1,7 +1,7 @@
 <script setup lang="ts">
   // Sekce „Média" — izolovaný pohled na katalog CD/DVD/disků.
-  // Data pocházejí ze služby diskatalog-sync, kterou brána vystavuje na /media-api/*.
-  import { computed, onMounted, ref } from "vue";
+  // Data pochází ze služby diskatalog-sync, kterou brána vystavuje na /media-api/*.
+  import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 
   definePageMeta({ middleware: ["auth"] });
 
@@ -21,6 +21,7 @@
     last_seen: string;
     seen_count: number;
     tags?: string[];
+    cover?: number | null;
   };
 
   type FileRow = {
@@ -34,6 +35,7 @@
     volume_id?: number;
     label?: string | null;
     volume_note?: string | null;
+    has_thumb?: number;
   };
 
   const volumes = ref<Volume[]>([]);
@@ -54,7 +56,50 @@
 
   const fileEdit = ref<{ id: number; note: string; tags: string } | null>(null);
 
-  const health = ref<{ ok: boolean; volumes: number; files: number; db?: string } | null>(null);
+  // zvětšený náhled (klik na čtvereček) a jeho ostřejší verze, kterou si
+  // prohlížeč podrží v paměti z předešlého najetí myší
+  const viewer = ref<FileRow | null>(null);
+  const preview = ref("");
+
+  function thumbUrl(f: FileRow): string {
+    return `${API}/thumbs/${f.id}`;
+  }
+
+  function shownSrc(f: FileRow): string {
+    return preview.value || thumbUrl(f);
+  }
+
+  function openViewer(f: FileRow) {
+    viewer.value = f;
+  }
+
+  // obálka média: otevře se náhled stejného souboru, jen bez cesty v seznamu
+  function openCover(v: Volume) {
+    if (!v.cover) return;
+    viewer.value = {
+      id: v.cover,
+      path: `náhled média #${v.id} ${v.label ?? ""}`.trim(),
+      size: 0,
+      is_dir: 0,
+      volume_id: v.id,
+      label: v.label,
+    };
+  }
+
+  function closeViewer() {
+    viewer.value = null;
+    preview.value = "";
+  }
+
+  function onMouseLeave() {
+    preview.value = "";
+  }
+
+  function onEsc(e: KeyboardEvent) {
+    if (e.key === "Escape" && viewer.value) closeViewer();
+  }
+
+  const health = ref<{ ok: boolean; volumes: number; files: number; thumbs?: number; db?: string } | null>(null);
   const copied = ref(false);
   const installCmd = "curl -fsSL https://diskatalog.schebique.eu/install.sh | sudo bash";
 
@@ -263,7 +308,11 @@
     }
   }
 
-  onMounted(loadVolumes);
+  onMounted(() => {
+    loadVolumes();
+    window.addEventListener("keydown", onEsc);
+  });
+  onBeforeUnmount(() => window.removeEventListener("keydown", onEsc));
 </script>
 
 <template>
@@ -303,7 +352,8 @@
       <div class="mb-1 flex flex-wrap items-center justify-between gap-2">
         <strong>Hlídač katalogizace</strong>
         <span v-if="health" class="text-xs" :class="health.ok ? 'text-green-700' : 'text-red-700'">
-          služba {{ health.ok ? "běží" : "neodpovídá" }} · {{ health.volumes }} médií, {{ health.files }} souborů
+          služba {{ health.ok ? "běží" : "neodpovídá" }} · {{ health.volumes }} médií,
+          {{ health.files }} souborů<span v-if="health.thumbs">, {{ health.thumbs }} náhledů</span>
         </span>
         <span v-else class="text-xs text-red-700">služba neodpovídá</span>
       </div>
@@ -319,7 +369,8 @@
         </a>
       </div>
       <p class="mt-1 text-xs opacity-60">
-        Bez exiftoolu se ukládají jen názvy souborů; instalátor ho doplní sám.
+        Bez exiftoolu se ukládají jen názvy souborů a bez ImageMagicku nejsou náhledy
+        (kromě JPEGů, které malý náhled nosí v sobě) — instalátor obojí doplní sám.
       </p>
     </div>
 
@@ -334,15 +385,29 @@
           <li
             v-for="v in volumes"
             :key="v.id"
-            class="cursor-pointer p-2 hover:bg-black/5"
+            class="flex cursor-pointer items-start gap-2 p-2 hover:bg-black/5"
             :class="selected?.id === v.id ? 'bg-black/10' : ''"
             @click="openVolume(v)"
           >
-            <div class="flex items-baseline justify-between gap-2">
-              <span class="font-medium">#{{ v.id }} {{ v.label || "(bez názvu)" }}</span>
-              <span class="text-xs opacity-60">{{ v.kind }} · {{ v.file_count }} souborů · {{ human(v.total_bytes) }}</span>
+            <button
+              v-if="v.cover"
+              class="thumb-btn"
+              type="button"
+              title="Najetím zvětšíš, kliknutím otevřeš náhled celý"
+              @mouseenter.stop="preview = `${API}/thumbs/${v.cover}`"
+              @mouseleave="onMouseLeave"
+              @click.stop="openCover(v)"
+            >
+              <img class="thumb thumb-cover" :src="`${API}/thumbs/${v.cover}`" loading="lazy"
+                   decoding="async" :alt="`náhled ${v.label}`" />
+            </button>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-baseline justify-between gap-2">
+                <span class="font-medium">#{{ v.id }} {{ v.label || "(bez názvu)" }}</span>
+                <span class="text-xs opacity-60">{{ v.kind }} · {{ v.file_count }} souborů · {{ human(v.total_bytes) }}</span>
+              </div>
+              <div class="text-xs opacity-70">{{ v.note || "—" }}<span v-if="v.host"> · z {{ v.host }}</span></div>
             </div>
-            <div class="text-xs opacity-70">{{ v.note || "—" }}<span v-if="v.host"> · z {{ v.host }}</span></div>
           </li>
         </ul>
         <p v-else-if="!loading" class="rounded border p-3 text-sm opacity-70">
@@ -355,18 +420,31 @@
         <template v-if="results.length">
           <h2 class="mb-2 text-sm font-semibold uppercase opacity-70">Nalezené soubory ({{ results.length }})</h2>
           <ul class="divide-y rounded border">
-            <li v-for="f in results" :key="f.id" class="p-2 text-sm">
-              <div class="flex justify-between gap-2">
-                <span class="break-all">{{ f.path }}</span>
-                <span class="whitespace-nowrap text-xs opacity-60">{{ human(f.size) }}</span>
+            <li v-for="f in results" :key="f.id" class="flex items-start gap-2 p-2 text-sm">
+              <button
+                v-if="f.has_thumb"
+                class="thumb-btn"
+                type="button"
+                title="Najetím zvětšíš, kliknutím otevřeš náhled celý"
+                @mouseenter="preview = thumbUrl(f)"
+                @mouseleave="onMouseLeave"
+                @click="openViewer(f)"
+              >
+                <img class="thumb" :src="thumbUrl(f)" loading="lazy" decoding="async" alt="" />
+              </button>
+              <div class="min-w-0 flex-1">
+                <div class="flex justify-between gap-2">
+                  <span class="break-all">{{ f.path }}</span>
+                  <span class="whitespace-nowrap text-xs opacity-60">{{ human(f.size) }}</span>
+                </div>
+                <div class="text-xs opacity-70">na #{{ f.volume_id }} {{ f.label }} — {{ f.volume_note || "bez poznámky" }}</div>
+                <div v-if="metaSummary(f.meta)" class="text-xs opacity-70">{{ metaSummary(f.meta) }}</div>
+                <div v-if="f.note" class="text-xs italic opacity-70">„{{ f.note }}“</div>
+                <div v-if="f.tags?.length" class="mt-1 flex flex-wrap gap-1">
+                  <span v-for="t in f.tags" :key="t" class="rounded bg-black/10 px-1 text-xs">{{ t }}</span>
+                </div>
+                <button class="mt-1 text-xs underline" @click="startFileEdit(f)">upravit poznámku/tagy</button>
               </div>
-              <div class="text-xs opacity-70">na #{{ f.volume_id }} {{ f.label }} — {{ f.volume_note || "bez poznámky" }}</div>
-              <div v-if="metaSummary(f.meta)" class="text-xs opacity-70">{{ metaSummary(f.meta) }}</div>
-              <div v-if="f.note" class="text-xs italic opacity-70">„{{ f.note }}“</div>
-              <div v-if="f.tags?.length" class="mt-1 flex flex-wrap gap-1">
-                <span v-for="t in f.tags" :key="t" class="rounded bg-black/10 px-1 text-xs">{{ t }}</span>
-              </div>
-              <button class="mt-1 text-xs underline" @click="startFileEdit(f)">upravit poznámku/tagy</button>
             </li>
           </ul>
         </template>
@@ -415,17 +493,30 @@
           <div class="mt-3">
             <h3 class="mb-1 text-xs font-semibold uppercase opacity-70">Obsah ({{ files.length }})</h3>
             <ul class="divide-y rounded border">
-              <li v-for="f in files" :key="f.id" class="p-1 text-xs">
-                <div class="flex justify-between gap-2">
-                  <span class="break-all">{{ f.path }}</span>
-                  <span class="whitespace-nowrap opacity-60">{{ f.is_dir ? "—" : human(f.size) }}</span>
+              <li v-for="f in files" :key="f.id" class="flex items-start gap-2 p-1 text-xs">
+                <button
+                  v-if="f.has_thumb"
+                  class="thumb-btn"
+                  type="button"
+                  title="Najetím zvětšíš, kliknutím otevřeš náhled celý"
+                  @mouseenter="preview = thumbUrl(f)"
+                  @mouseleave="onMouseLeave"
+                  @click="openViewer(f)"
+                >
+                  <img class="thumb" :src="thumbUrl(f)" loading="lazy" decoding="async" alt="" />
+                </button>
+                <div class="min-w-0 flex-1">
+                  <div class="flex justify-between gap-2">
+                    <span class="break-all">{{ f.path }}</span>
+                    <span class="whitespace-nowrap opacity-60">{{ f.is_dir ? "—" : human(f.size) }}</span>
+                  </div>
+                  <div v-if="metaSummary(f.meta)" class="opacity-70">{{ metaSummary(f.meta) }}</div>
+                  <div v-if="f.note" class="italic opacity-70">„{{ f.note }}“</div>
+                  <div v-if="f.tags?.length" class="flex flex-wrap gap-1">
+                    <span v-for="t in f.tags" :key="t" class="rounded bg-black/10 px-1">{{ t }}</span>
+                  </div>
+                  <button class="underline opacity-70" @click="startFileEdit(f)">upravit</button>
                 </div>
-                <div v-if="metaSummary(f.meta)" class="opacity-70">{{ metaSummary(f.meta) }}</div>
-                <div v-if="f.note" class="italic opacity-70">„{{ f.note }}“</div>
-                <div v-if="f.tags?.length" class="flex flex-wrap gap-1">
-                  <span v-for="t in f.tags" :key="t" class="rounded bg-black/10 px-1">{{ t }}</span>
-                </div>
-                <button class="underline opacity-70" @click="startFileEdit(f)">upravit</button>
               </li>
             </ul>
           </div>
@@ -435,6 +526,30 @@
           Vyber médium vlevo, nebo hledej v obsahu nahoře. Hledání nerozlišuje diakritiku.
         </p>
       </section>
+    </div>
+
+    <!-- zvětšený náhled -->
+    <div
+      v-if="viewer"
+      class="fixed inset-0 z-50 flex flex-col items-center justify-center gap-2 bg-black/80 p-4"
+      @click.self="closeViewer"
+    >
+      <img
+        :src="shownSrc(viewer)"
+        class="max-h-[80vh] max-w-[94vw] rounded bg-white object-contain shadow-2xl"
+        :alt="viewer.path"
+      />
+      <p class="max-w-[94vw] break-all text-center text-xs text-white/85">
+        {{ viewer.path }}
+        <span v-if="viewer.label"> · #{{ viewer.volume_id }} {{ viewer.label }}</span>
+        ·{{ " " }}{{ human(viewer.size) }}
+        <span class="opacity-60">· náhled pořízený při katalogizaci (originál zůstává na médiu)</span>
+      </p>
+      <div class="flex gap-2">
+        <button class="rounded border border-white/40 px-3 py-1 text-xs text-white" @click="closeViewer">
+          Zavřít (Esc)
+        </button>
+      </div>
     </div>
 
     <!-- editace souboru -->
@@ -453,3 +568,48 @@
     </div>
   </div>
 </template>
+
+<style scoped>
+  /* malé čtverečky z /media-api/thumbs/<id> */
+  .thumb-btn {
+    position: relative;
+    flex: none;
+    line-height: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    z-index: 1;
+  }
+
+  .thumb {
+    width: 34px;
+    height: 34px;
+    object-fit: contain;
+    background: #fff;
+    border: 1px solid rgb(0 0 0 / 0.18);
+    border-radius: 4px;
+    cursor: zoom-in;
+    transform-origin: center center;
+    transition: transform 120ms ease-out;
+  }
+
+  .thumb-cover {
+    width: 44px;
+    height: 44px;
+  }
+
+  /* zvětšení dělá transform, takže se seznam nepřeskupí; na dotykovém
+     telefonu hover nemá, tam slouží kliknutí */
+  @media (hover: hover) {
+    .thumb-btn:hover {
+      z-index: 30;
+    }
+    .thumb-btn:hover .thumb {
+      transform: scale(5.6);
+      box-shadow: 0 8px 26px rgb(0 0 0 / 0.45);
+    }
+    .thumb-btn:hover .thumb-cover {
+      transform: scale(4.4);
+    }
+  }
+</style>
