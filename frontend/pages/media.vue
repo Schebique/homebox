@@ -46,6 +46,8 @@
   const loading = ref(false);
   const error = ref("");
   const info = ref("");
+  const refreshing = ref(false);
+  const refreshedAt = ref<Date | null>(null);
 
   const editLabel = ref("");
   const editNote = ref("");
@@ -84,6 +86,10 @@
     if (!parts.length && m.mime) parts.push(String(m.mime));
     return parts.join(" · ");
   }
+
+  const refreshedText = computed(() =>
+    refreshedAt.value ? refreshedAt.value.toLocaleTimeString("cs-CZ") : "",
+  );
 
   const totalFiles = computed(() => volumes.value.reduce((a, v) => a + v.file_count, 0));
   const totalBytes = computed(() => volumes.value.reduce((a, v) => a + v.total_bytes, 0));
@@ -125,6 +131,43 @@
       error.value = `Nepodařilo se načíst média: ${e.message}`;
     } finally {
       loading.value = false;
+      refreshedAt.value = new Date();
+    }
+  }
+
+  // Znovu načte vybrané médium (detaily + seznam souborů) bez ztráty rozpracované editace názvu/poznámky.
+  async function refreshSelected() {
+    const v = selected.value;
+    if (!v) return;
+    const fresh = volumes.value.find(x => x.id === v.id);
+    if (!fresh) {
+      selected.value = null;
+      detail.value = null;
+      files.value = [];
+      return;
+    }
+    selected.value = fresh;
+    try {
+      detail.value = await call(`/volumes/${fresh.id}`);
+      const found = await call(`/search?vol=${fresh.id}&limit=200`);
+      files.value = found.files;
+    } catch (e: any) {
+      error.value = `Detail se nepodařil: ${e.message}`;
+    }
+  }
+
+  // Ruční obnova: nová CD přibývají v katalogu asynchronně (ingest z jiného stroje),
+  // takže je potřeba přenačíst seznam médií, otevřené médium i výsledky hledání.
+  async function refreshAll() {
+    refreshing.value = true;
+    error.value = "";
+    try {
+      await loadVolumes();
+      if (query.value || ext.value) await search();
+      if (selected.value) await refreshSelected();
+      info.value = `Aktualizováno ${refreshedText.value}`;
+    } finally {
+      refreshing.value = false;
     }
   }
 
@@ -230,9 +273,19 @@
         <h1 class="text-xl font-semibold">Média</h1>
         <p class="text-sm opacity-70">
           Katalog CD, DVD a disků — {{ volumes.length }} médií, {{ totalFiles }} souborů, {{ human(totalBytes) }}
+          <span v-if="refreshedText"> · načteno {{ refreshedText }}</span>
         </p>
       </div>
       <form class="flex flex-wrap items-center gap-2" @submit.prevent="search">
+        <button
+          class="rounded border px-3 py-1"
+          type="button"
+          :disabled="refreshing"
+          title="Znovu načíst média a obsah z katalogu (nová CD ze Synchronizace)"
+          @click="refreshAll"
+        >
+          {{ refreshing ? "Aktualizuji…" : "Aktualizovat" }}
+        </button>
         <input
           v-model="query"
           class="input input-bordered w-56 rounded border px-2 py-1"
