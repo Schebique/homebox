@@ -1,0 +1,13 @@
+# Citlivé agentní / CI konfigurace - povinne review (zapnout v branch
+# protection: Require pull request reviews + Require review from CODEOWNERS).
+/.claude/ @Schebique
+/.gemini/ @Schebique
+/.cursor/ @Schebique
+/.vscode/ @Schebique
+/docs/.vscode/ @Schebique
+/.github/ @Schebique
+/.mcp.json @Schebique
+/CLAUDE.md @Schebique
+/.env* @Schebique
+/*.key @Schebique
+/*.pem @Schebique
