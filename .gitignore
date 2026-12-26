@@ -70,3 +70,7 @@ frontend/test-results/
 frontend/playwright-report/
 frontend/blob-report/
 frontend/playwright/.cache/
+
+# Privátní klíče pro podepisování (nikdy necommitovat)
+backend/cosign.key
+*.key
